@@ -19,9 +19,15 @@ package org.apache.camel.component.alibaba.eventbridge;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import com.aliyun.eventbridge.EventBridgeClient;
 import com.aliyun.eventbridge.models.CloudEvent;
@@ -30,16 +36,22 @@ import com.aliyun.eventbridge.models.PutEventsResponse;
 import com.aliyun.eventbridge.models.PutEventsResponseEntry;
 import com.aliyun.eventbridge.util.EventBuilder;
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import org.apache.camel.Exchange;
 import org.apache.camel.component.alibaba.common.OpenApiClientSupport;
 import org.apache.camel.component.alibaba.eventbridge.constants.AlibabaEventBridgeConstants;
 import org.apache.camel.component.alibaba.eventbridge.constants.AlibabaEventBridgeProperties;
+import org.apache.camel.component.alibaba.eventbridge.models.AllowedEventBus;
+import org.apache.camel.component.alibaba.eventbridge.models.AllowedEventSource;
 import org.apache.camel.component.alibaba.eventbridge.models.ClientConfigurations;
 import org.apache.camel.util.ObjectHelper;
 
 public final class AlibabaEventBridgeUtils {
 
     private static final Gson GSON = new Gson();
+    private static final Pattern BUS_BLOCK_PATTERN = Pattern.compile("([^|\\[\\]]+)\\[([^\\]]*)\\]");
 
     private AlibabaEventBridgeUtils() {
     }
@@ -62,10 +74,12 @@ public final class AlibabaEventBridgeUtils {
     }
 
     public static ClientConfigurations createClientConfigurations(AlibabaEventBridgeEndpoint endpoint, Exchange exchange) {
+        String defaultBusName = OpenApiClientSupport.resolveString(
+                exchange, AlibabaEventBridgeProperties.EVENT_BUS_NAME, endpoint.getEventBusName());
+
         return new ClientConfigurations(
                 OpenApiClientSupport.resolveString(exchange, AlibabaEventBridgeProperties.OPERATION, endpoint.getOperation()),
-                OpenApiClientSupport.resolveString(exchange, AlibabaEventBridgeProperties.EVENT_BUS_NAME,
-                        endpoint.getEventBusName()),
+                defaultBusName,
                 OpenApiClientSupport.resolveString(exchange, AlibabaEventBridgeProperties.EVENT_SOURCE,
                         endpoint.getEventSource()),
                 OpenApiClientSupport.resolveString(exchange, AlibabaEventBridgeProperties.EVENT_TYPE, endpoint.getEventType()),
@@ -73,10 +87,12 @@ public final class AlibabaEventBridgeUtils {
                         endpoint.getEventSubject()),
                 resolveBoolean(exchange, AlibabaEventBridgeProperties.VALIDATE_EVENT_SOURCE,
                         endpoint.isValidateEventSource()),
+                resolveBoolean(exchange, AlibabaEventBridgeProperties.VALIDATE_EVENT_TYPE,
+                        endpoint.isValidateEventType()),
                 resolveBoolean(exchange, AlibabaEventBridgeProperties.VALIDATE_EVENT_SPEC,
                         endpoint.isValidateEventSpec()),
-                OpenApiClientSupport.resolveString(exchange, AlibabaEventBridgeProperties.ALLOWED_EVENT_SOURCES,
-                        endpoint.getAllowedEventSources()),
+                resolveAllowedEventBuses(exchange, AlibabaEventBridgeProperties.ALLOWED_EVENT_SOURCES,
+                        endpoint.getAllowedEventSources(), defaultBusName),
                 resolveLong(exchange, AlibabaEventBridgeProperties.EVENT_SOURCE_CACHE_TTL,
                         endpoint.getEventSourceCacheTtl()));
     }
@@ -107,6 +123,7 @@ public final class AlibabaEventBridgeUtils {
             Object body, ClientConfigurations configuration,
             MapCloudEventValidator mapValidator, EventBridgeClient client) {
         if (body instanceof CloudEvent cloudEvent) {
+            mapValidator.validateCloudEvent(cloudEvent, configuration, client);
             return cloudEvent;
         }
 
@@ -120,6 +137,10 @@ public final class AlibabaEventBridgeUtils {
                     || ObjectHelper.isEmpty(configuration.eventBusName())) {
                 throw new IllegalArgumentException("Event source, type and event bus name are required when body is a string");
             }
+
+            mapValidator.validateBusSourceAndType(
+                    configuration.eventBusName(), configuration.eventSource(), configuration.eventType(),
+                    configuration, client);
 
             EventBuilder builder = EventBuilder.builder()
                     .withSource(URI.create(configuration.eventSource()))
@@ -156,6 +177,275 @@ public final class AlibabaEventBridgeUtils {
             value = endpointValue;
         }
         return value;
+    }
+
+    /**
+     * Resolves and parses allowed event buses, sources, and source-scoped event types from Header, Property, or
+     * Endpoint option.
+     */
+    public static Map<String, AllowedEventBus> resolveAllowedEventBuses(
+            Exchange exchange, String name, String endpointValue, String defaultBusName) {
+        Object raw = exchange.getIn().getHeader(name);
+        if (raw == null) {
+            raw = exchange.getProperty(name);
+        }
+        if (raw == null) {
+            raw = endpointValue;
+        }
+
+        if (raw == null) {
+            return Collections.emptyMap();
+        }
+
+        if (raw instanceof Map<?, ?> map) {
+            return parseAllowedBusesFromMap(map, defaultBusName);
+        }
+
+        if (raw instanceof Collection<?> coll) {
+            return parseAllowedBusesFromCollection(coll, defaultBusName);
+        }
+
+        if (raw instanceof String str) {
+            return parseAllowedBusesFromString(str, defaultBusName);
+        }
+
+        return Collections.emptyMap();
+    }
+
+    private static Map<String, AllowedEventBus> parseAllowedBusesFromMap(Map<?, ?> map, String defaultBusName) {
+        Map<String, AllowedEventBus> result = new HashMap<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            String busOrSource = String.valueOf(entry.getKey()).trim();
+            Object value = entry.getValue();
+
+            if (value instanceof AllowedEventBus allowedBus) {
+                result.put(allowedBus.eventBusName(), allowedBus);
+            } else if (value instanceof Map<?, ?> subMap) {
+                // busName -> (source -> types)
+                Map<String, AllowedEventSource> sources = new HashMap<>();
+                for (Map.Entry<?, ?> subEntry : subMap.entrySet()) {
+                    String src = String.valueOf(subEntry.getKey()).trim();
+                    Set<String> types = toStringSet(subEntry.getValue());
+                    sources.put(src, new AllowedEventSource(src, types));
+                }
+                result.put(busOrSource, new AllowedEventBus(busOrSource, sources));
+            } else if (value instanceof Collection<?> || value instanceof String) {
+                // Flat source -> types mapping under defaultBusName
+                String busName = ObjectHelper.isNotEmpty(defaultBusName) ? defaultBusName : "*";
+                AllowedEventBus bus = result.computeIfAbsent(busName, k -> new AllowedEventBus(busName, new HashMap<>()));
+                Map<String, AllowedEventSource> modifiable = new HashMap<>(bus.allowedSources());
+                modifiable.put(busOrSource, new AllowedEventSource(busOrSource, toStringSet(value)));
+                result.put(busName, new AllowedEventBus(busName, modifiable));
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, AllowedEventBus> parseAllowedBusesFromCollection(Collection<?> coll, String defaultBusName) {
+        Map<String, AllowedEventBus> result = new HashMap<>();
+        String busName = ObjectHelper.isNotEmpty(defaultBusName) ? defaultBusName : "*";
+        Map<String, AllowedEventSource> sources = new HashMap<>();
+
+        for (Object item : coll) {
+            if (item instanceof AllowedEventBus bus) {
+                result.put(bus.eventBusName(), bus);
+            } else if (item instanceof AllowedEventSource src) {
+                sources.put(src.source(), src);
+            } else if (item instanceof String str) {
+                Map<String, AllowedEventSource> parsed = parseSourcesBlock(str);
+                sources.putAll(parsed);
+            }
+        }
+
+        if (!sources.isEmpty() && !result.containsKey(busName)) {
+            result.put(busName, new AllowedEventBus(busName, sources));
+        }
+        return result;
+    }
+
+    /**
+     * Parses allowed event buses from String input supporting:
+     * <ul>
+     * <li>JSON format: {@code {"bus1":{"src1":["type1","type2"]}}}</li>
+     * <li>Multi-bus DSL: {@code bus1[src1 -> t1,t2; src2 -> t3] | bus2[src3 -> t4]}</li>
+     * <li>Single-bus DSL shorthand: {@code src1 -> t1,t2; src2 -> t3}</li>
+     * </ul>
+     */
+    public static Map<String, AllowedEventBus> parseAllowedBusesFromString(String input, String defaultBusName) {
+        if (ObjectHelper.isEmpty(input)) {
+            return Collections.emptyMap();
+        }
+        String trimmed = input.trim();
+        if (trimmed.isEmpty()) {
+            return Collections.emptyMap();
+        }
+
+        // 1. JSON format
+        if (trimmed.startsWith("{")) {
+            return parseAllowedBusesFromJson(trimmed, defaultBusName);
+        }
+
+        // 2. Multi-bus DSL format: bus1[src1 -> t1; src2] | bus2[src3 -> t2]
+        Matcher matcher = BUS_BLOCK_PATTERN.matcher(trimmed);
+        if (matcher.find()) {
+            Map<String, AllowedEventBus> result = new HashMap<>();
+            matcher.reset();
+            while (matcher.find()) {
+                String busName = matcher.group(1).trim();
+                String sourcesBlock = matcher.group(2).trim();
+                Map<String, AllowedEventSource> sources = parseSourcesBlock(sourcesBlock);
+                result.put(busName, new AllowedEventBus(busName, sources));
+            }
+            return result;
+        }
+
+        // 3. Single-bus shorthand format: src1 -> t1,t2; src2 -> t3 (mapped to defaultBusName or "*")
+        String busName = ObjectHelper.isNotEmpty(defaultBusName) ? defaultBusName.trim() : "*";
+        Map<String, AllowedEventSource> sources = parseSourcesBlock(trimmed);
+        Map<String, AllowedEventBus> result = new HashMap<>();
+        result.put(busName, new AllowedEventBus(busName, sources));
+        return result;
+    }
+
+    private static Map<String, AllowedEventBus> parseAllowedBusesFromJson(String json, String defaultBusName) {
+        Map<String, AllowedEventBus> result = new HashMap<>();
+        try {
+            JsonElement root = GSON.fromJson(json, JsonElement.class);
+            if (!root.isJsonObject()) {
+                return result;
+            }
+            JsonObject rootObj = root.getAsJsonObject();
+            for (Map.Entry<String, JsonElement> entry : rootObj.entrySet()) {
+                String key = entry.getKey().trim();
+                JsonElement val = entry.getValue();
+
+                if (val.isJsonObject()) {
+                    // key is busName -> subObject is source -> types
+                    Map<String, AllowedEventSource> sources = new HashMap<>();
+                    JsonObject subObj = val.getAsJsonObject();
+                    for (Map.Entry<String, JsonElement> subEntry : subObj.entrySet()) {
+                        String src = subEntry.getKey().trim();
+                        Set<String> types = extractTypesFromJsonElement(subEntry.getValue());
+                        sources.put(src, new AllowedEventSource(src, types));
+                    }
+                    result.put(key, new AllowedEventBus(key, sources));
+                } else {
+                    // Flat source -> types under default bus
+                    String busName = ObjectHelper.isNotEmpty(defaultBusName) ? defaultBusName : "*";
+                    AllowedEventBus bus = result.computeIfAbsent(busName, k -> new AllowedEventBus(busName, new HashMap<>()));
+                    Map<String, AllowedEventSource> modifiable = new HashMap<>(bus.allowedSources());
+                    Set<String> types = extractTypesFromJsonElement(val);
+                    modifiable.put(key, new AllowedEventSource(key, types));
+                    result.put(busName, new AllowedEventBus(busName, modifiable));
+                }
+            }
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Invalid JSON format for allowedEventSources: " + json, e);
+        }
+        return result;
+    }
+
+    private static Set<String> extractTypesFromJsonElement(JsonElement element) {
+        Set<String> types = new HashSet<>();
+        if (element == null || element.isJsonNull()) {
+            return types;
+        }
+        if (element.isJsonPrimitive()) {
+            for (String t : element.getAsString().split(",")) {
+                String trimmed = t.trim();
+                if (!trimmed.isEmpty()) {
+                    types.add(trimmed);
+                }
+            }
+        } else if (element.isJsonArray()) {
+            JsonArray arr = element.getAsJsonArray();
+            for (JsonElement item : arr) {
+                if (item.isJsonPrimitive()) {
+                    String trimmed = item.getAsString().trim();
+                    if (!trimmed.isEmpty()) {
+                        types.add(trimmed);
+                    }
+                }
+            }
+        }
+        return types;
+    }
+
+    /**
+     * Parses a block of event source definitions delimited by {@code ;}. Supports mapping operators {@code ->} and
+     * {@code =}, or colon fallback {@code :}.
+     */
+    static Map<String, AllowedEventSource> parseSourcesBlock(String sourcesBlock) {
+        Map<String, AllowedEventSource> sources = new HashMap<>();
+        if (ObjectHelper.isEmpty(sourcesBlock)) {
+            return sources;
+        }
+
+        String[] sourceEntries = sourcesBlock.split(";");
+        for (String entry : sourceEntries) {
+            String trimmedEntry = entry.trim();
+            if (trimmedEntry.isEmpty()) {
+                continue;
+            }
+
+            String source;
+            Set<String> types = new HashSet<>();
+
+            if (trimmedEntry.contains("->")) {
+                String[] parts = trimmedEntry.split("->", 2);
+                source = parts[0].trim();
+                parseCommaSeparatedTypes(parts[1], types);
+            } else if (trimmedEntry.contains("=")) {
+                String[] parts = trimmedEntry.split("=", 2);
+                source = parts[0].trim();
+                parseCommaSeparatedTypes(parts[1], types);
+            } else {
+                // Check if unquoted colon exists as separator (e.g. app.orders:OrderCreated)
+                // If source has colons (like acs:oss:...), -> or = should be preferred.
+                // If only colons are present, check last colon or treat entire string as source.
+                int colonIdx = trimmedEntry.lastIndexOf(':');
+                if (colonIdx > 0 && !trimmedEntry.startsWith("acs:")) {
+                    source = trimmedEntry.substring(0, colonIdx).trim();
+                    parseCommaSeparatedTypes(trimmedEntry.substring(colonIdx + 1), types);
+                } else {
+                    source = trimmedEntry;
+                }
+            }
+
+            if (!source.isEmpty()) {
+                sources.put(source, new AllowedEventSource(source, types));
+            }
+        }
+        return sources;
+    }
+
+    private static void parseCommaSeparatedTypes(String typeStr, Set<String> types) {
+        if (typeStr == null) {
+            return;
+        }
+        for (String t : typeStr.split(",")) {
+            String trimmedType = t.trim();
+            if (!trimmedType.isEmpty()) {
+                types.add(trimmedType);
+            }
+        }
+    }
+
+    private static Set<String> toStringSet(Object value) {
+        if (value == null) {
+            return Collections.emptySet();
+        }
+        Set<String> set = new HashSet<>();
+        if (value instanceof Collection<?> coll) {
+            for (Object item : coll) {
+                if (item != null) {
+                    set.add(String.valueOf(item).trim());
+                }
+            }
+        } else if (value instanceof String str) {
+            parseCommaSeparatedTypes(str, set);
+        }
+        return set;
     }
 
     public static Map<String, Object> toPutEventsMap(PutEventsResponse response) {

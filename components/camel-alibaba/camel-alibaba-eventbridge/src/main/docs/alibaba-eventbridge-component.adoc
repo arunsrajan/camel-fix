@@ -44,41 +44,58 @@ include::partial$component-endpoint-headers.adoc[]
 
 == Usage
 
-=== Message headers evaluated by the EventBridge producer
+=== Message Headers and Properties
 
-[width="100%",cols="10%,10%,80%",options="header",]
+The component defines constants in package `org.apache.camel.component.alibaba.eventbridge.constants`:
+
+* `AlibabaEventBridgeHeaders` defines all message header constants evaluated or set by the EventBridge producer.
+* `AlibabaEventBridgeProperties` extends `AlibabaEventBridgeHeaders` and provides constants for Exchange properties (such as `OPERATION`), while inheriting all header constants.
+
+==== Message headers evaluated by the EventBridge producer
+
+[width="100%",cols="25%,25%,10%,40%",options="header",]
 |=======================================================================
-|Header |Type |Description
+|Constant (`AlibabaEventBridgeHeaders`) |Header String |Type |Description
 
-|`CamelAlibabaEventBridgeOperation` |`String` | Name of operation to invoke (e.g. `putEvents`).
+|`EVENT_BUS_NAME` |`CamelAlibabaEventBridgeEventBusName` |`String` | Event bus name to publish events to (overrides the endpoint option).
 
-|`CamelAlibabaEventBridgeEventBusName` |`String` | Event bus name to publish events to (overrides the endpoint option).
+|`EVENT_SOURCE` |`CamelAlibabaEventBridgeEventSource` |`String` | Event source URI (overrides the endpoint option).
 
-|`CamelAlibabaEventBridgeEventSource` |`String` | Event source URI (overrides the endpoint option).
+|`EVENT_TYPE` |`CamelAlibabaEventBridgeEventType` |`String` | Event type (overrides the endpoint option).
 
-|`CamelAlibabaEventBridgeEventType` |`String` | Event type (overrides the endpoint option).
+|`EVENT_SUBJECT` |`CamelAlibabaEventBridgeEventSubject` |`String` | Event subject (overrides the endpoint option).
 
-|`CamelAlibabaEventBridgeEventSubject` |`String` | Event subject (overrides the endpoint option).
+|`VALIDATE_EVENT_SOURCE` |`CamelAlibabaEventBridgeValidateEventSource` |`boolean` | Whether to validate the event bus and event source against Alibaba Cloud.
 
-|`CamelAlibabaEventBridgeValidateEventSource` |`boolean` | Whether to validate the event source against Alibaba Cloud event sources or static whitelist.
+|`VALIDATE_EVENT_TYPE` |`CamelAlibabaEventBridgeValidateEventType` |`boolean` | Whether to validate the event type against Alibaba Cloud rule filter patterns for that source.
 
-|`CamelAlibabaEventBridgeValidateEventSpec` |`boolean` | Whether to enforce CloudEvents 1.0 specification compliance checks (defaults to `true`).
+|`VALIDATE_EVENT_SPEC` |`CamelAlibabaEventBridgeValidateEventSpec` |`boolean` | Whether to enforce CloudEvents 1.0 specification compliance checks (defaults to `true`).
 
-|`CamelAlibabaEventBridgeAllowedEventSources` |`String` | Comma-separated list of allowed event sources for static whitelisting.
+|`ALLOWED_EVENT_SOURCES` |`CamelAlibabaEventBridgeAllowedEventSources` |`Object` | Allowed event sources and source-scoped event types per bus (DSL string, JSON string, Map, or List).
 
-|`CamelAlibabaEventBridgeEventSourceCacheTtl` |`long` | Cache time-to-live in milliseconds for event sources queried from Alibaba Cloud (defaults to `300000` / 5 minutes).
+|`EVENT_SOURCE_CACHE_TTL` |`CamelAlibabaEventBridgeEventSourceCacheTtl` |`long` | Cache time-to-live in milliseconds for verified Alibaba Cloud event bus and type metadata (defaults to `300000` / 5 minutes).
 
 |=======================================================================
 
-If any of the above headers are set, they will override their corresponding query parameter value.
+If any of the above headers are set, they will override their corresponding exchange property or query parameter value.
 
-=== Message headers set by the EventBridge producer
+==== Message headers set by the EventBridge producer
 
-[width="100%",cols="10%,10%,80%",options="header",]
+[width="100%",cols="25%,25%,10%,40%",options="header",]
 |=======================================================================
-|Header |Type |Description
+|Constant (`AlibabaEventBridgeHeaders`) |Header String |Type |Description
 
-|`CamelAlibabaEventBridgeRequestId` |`String` | Alibaba Cloud request ID returned by EventBridge.
+|`REQUEST_ID` |`CamelAlibabaEventBridgeRequestId` |`String` | Alibaba Cloud request ID returned by EventBridge.
+
+|=======================================================================
+
+==== Exchange properties
+
+[width="100%",cols="25%,25%,10%,40%",options="header",]
+|=======================================================================
+|Constant (`AlibabaEventBridgeProperties`) |Property String |Type |Description
+
+|`OPERATION` |`CamelAlibabaEventBridgeOperation` |`String` | Name of operation to invoke (e.g. `putEvents`). Inherits all constants from `AlibabaEventBridgeHeaders`.
 
 |=======================================================================
 
@@ -114,24 +131,23 @@ When the message body is a `Map` (or `List<Map>` for publishing batch events), t
 
 === Event Validation and Caching
 
-The component provides two independent layers of validation:
+The component supports a 3-level hierarchical validation model:
+`EventBus (N) -> EventSources (N specific to that EventBus) -> EventTypes (N specific to that EventSource)`
 
-1. **CloudEvents 1.0 Spec Validation (`validateEventSpec`)**:
-   - Enabled by default (`true`).
-   - Ensures `source` and `type` are non-empty.
-   - Validates that `specversion` is `1.0` if provided, and `id` is not blank.
-   - Parses and validates `time` against RFC 3339 / ISO-8601 formats.
-   - Validates `dataschema` as a well-formed URI.
+1. **Cloud Validation with Cache (`validateEventSource` and `validateEventType`)**:
+   - **Validated Cache Update Workflow**: When validation is enabled, the component calls `listEventBuses` and `listRules` on Alibaba Cloud.
+   - Verifies that:
+     1. The target `eventBusName` exists on Alibaba Cloud.
+     2. Each configured `allowedEventSource` is registered for that bus.
+     3. Each configured `allowedEventType` is defined in the rule `filterPattern`s for that source on Alibaba Cloud.
+   - **Only after validation succeeds** is the verified entry cached in `EventSourceCache` for `eventSourceCacheTtl` ms (default: 5 minutes) for fast runtime comparisons.
 
-2. **Event Bus and Source Validation (`validateEventSource`)**:
-   - When enabled (`validateEventSource=true`), the producer performs the following checks before publishing:
-     - **Event bus existence**: calls `listEventBuses` on the Alibaba Cloud EventBridge API to confirm the target bus exists. The result is cached per bus name in memory for `eventSourceCacheTtl` milliseconds to avoid repeated API calls.
-     - **Source URI whitelist** (optional): if `allowedEventSources` is set to a comma-separated list, the CloudEvent `source` field must appear in that list. This whitelist is evaluated locally with no network call.
-   +
-NOTE: The Alibaba Cloud EventBridge SDK (`eventbridge-client`) does not expose an API for listing event sources registered on a bus. Dynamic source identity validation can only be achieved via the `allowedEventSources` static whitelist.
-
-3. **In-Memory Caching (`eventSourceCacheTtl`)**:
-   - Bus existence check results are cached per bus name for `eventSourceCacheTtl` milliseconds (default: 300,000 ms / 5 minutes) to minimise network latency and API calls during high-throughput publishing.
+2. **Whitelist Validation (`allowedEventSources`)**:
+   - Allows configuring source-specific event types per bus in multiple formats:
+     - **Multi-Bus DSL**: `orders-bus[ acs:oss:cn-hangzhou:12345:bucket -> oss:ObjectCreated:PutObject ; app.orders -> order:created:v1 ] | payments-bus[ app.payments -> payment:captured:v1 ]`
+     - **Single-Bus Shorthand**: `acs:oss:cn-hangzhou:12345:bucket -> oss:ObjectCreated:PutObject ; app.orders -> order:created:v1`
+     - **JSON String**: `'{"orders-bus":{"acs:oss:cn-hangzhou:12345:bucket":["oss:ObjectCreated:PutObject"]}}'`
+     - **Java Objects**: `Map<String, Map<String, Collection<String>>>` or `List<AllowedEventBus>` records.
 
 === Response metadata in message body
 
@@ -184,36 +200,31 @@ from("direct:start")
     .to("alibaba-eventbridge:putEvents?region=cn-hangzhou&accessKey=RAW(accessKey)&secretKey=RAW(secretKey)");
 ----
 
-=== Publish event with standard CloudEvents Map keys and Source Validation
+=== Multi-Bus and Source-Scoped Validation Example
 
 [source,java]
 ----
-Map<String, Object> event = new HashMap<>();
-event.put("eventBusName", "orders-bus");
-event.put("source", "acs:oss:cn-hangzhou:12345:my-bucket");
-event.put("type", "oss:ObjectCreated:PutObject");
-event.put("subject", "uploads/image.jpg");
-event.put("time", "2026-08-23T10:15:30Z");
-event.put("datacontenttype", "application/json");
-event.put("data", Map.of("size", 2048, "format", "jpeg"));
-
 from("direct:start")
-    .setBody(constant(event))
-    .to("alibaba-eventbridge:putEvents?validateEventSource=true&allowedEventSources=acs:oss:cn-hangzhou:12345:my-bucket,my.custom.service&region=cn-hangzhou&accessKey=RAW(accessKey)&secretKey=RAW(secretKey)");
+    .setBody(constant(List.of(
+        Map.of("eventBusName", "orders-bus", "source", "acs:oss:cn-hangzhou:12345:bucket", "type", "oss:ObjectCreated:PutObject", "data", Map.of("file", "image.jpg")),
+        Map.of("eventBusName", "payments-bus", "source", "app.payments", "type", "payment:captured:v1", "data", Map.of("amount", 100))
+    )))
+    .to("alibaba-eventbridge:putEvents"
+        + "?allowedEventSources=RAW(orders-bus[ acs:oss:cn-hangzhou:12345:bucket -> oss:ObjectCreated:PutObject ] | payments-bus[ app.payments -> payment:captured:v1 ])"
+        + "&validateEventSource=true&validateEventType=true"
+        + "&region=cn-hangzhou&accessKey=RAW(accessKey)&secretKey=RAW(secretKey)");
 ----
 
-=== Publish multiple events in batch
-
+=== Dynamic header and property override
 [source,java]
 ----
-Map<String, Object> event1 = Map.of("source", "app.orders", "type", "OrderCreated", "data", Map.of("id", 101));
-Map<String, Object> event2 = Map.of("source", "app.payments", "type", "PaymentProcessed", "data", Map.of("id", 101, "status", "PAID"));
-
 from("direct:start")
-    .setBody(constant(List.of(event1, event2)))
-    .to("alibaba-eventbridge:putEvents?eventBusName=my-bus&region=cn-hangzhou&accessKey=RAW(accessKey)&secretKey=RAW(secretKey)");
+    .setHeader(AlibabaEventBridgeHeaders.EVENT_BUS_NAME, constant("orders-bus"))
+    .setHeader(AlibabaEventBridgeHeaders.VALIDATE_EVENT_SOURCE, constant(true))
+    .setHeader(AlibabaEventBridgeHeaders.VALIDATE_EVENT_TYPE, constant(true))
+    .setHeader(AlibabaEventBridgeHeaders.ALLOWED_EVENT_SOURCES, constant("acs:oss:cn-hangzhou:12345:bucket -> oss:ObjectCreated:PutObject; app.orders -> order:created:v1"))
+    .setBody(constant("{\"orderId\":\"123\"}"))
+    .to("alibaba-eventbridge:putEvents?eventSource=app.orders&eventType=order:created:v1&region=cn-hangzhou&accessKey=RAW(accessKey)&secretKey=RAW(secretKey)");
 ----
 
 For more examples, see the unit tests in the `camel-alibaba-eventbridge` module.
-
-

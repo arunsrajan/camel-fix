@@ -24,7 +24,7 @@ public class AlibabaEventBridgeEndpointUriFactory extends org.apache.camel.suppo
     private static final Set<String> ENDPOINT_IDENTITY_PROPERTY_NAMES;
     private static final Map<String, String> MULTI_VALUE_PREFIXES;
     static {
-        Set<String> props = new HashSet<>(16);
+        Set<String> props = new HashSet<>(17);
         props.add("accessKey");
         props.add("allowedEventSources");
         props.add("endpoint");
@@ -41,6 +41,7 @@ public class AlibabaEventBridgeEndpointUriFactory extends org.apache.camel.suppo
         props.add("serviceKeys");
         props.add("validateEventSource");
         props.add("validateEventSpec");
+        props.add("validateEventType");
         PROPERTY_NAMES = Collections.unmodifiableSet(props);
         Set<String> secretProps = new HashSet<>(3);
         secretProps.add("accessKey");

@@ -23,19 +23,6 @@ public final class AlibabaEventBridgeProperties extends AlibabaEventBridgeHeader
     @Metadata(label = "producer", description = "Operation to perform", javaType = "String")
     public static final String OPERATION = "CamelAlibabaEventBridgeOperation";
 
-    @Metadata(label = "producer", description = "Validate event source against event bus sources", javaType = "Boolean")
-    public static final String VALIDATE_EVENT_SOURCE = "CamelAlibabaEventBridgeValidateEventSource";
-
-    @Metadata(label = "producer", description = "Validate CloudEvents 1.0 specification constraints on map fields",
-              javaType = "Boolean")
-    public static final String VALIDATE_EVENT_SPEC = "CamelAlibabaEventBridgeValidateEventSpec";
-
-    @Metadata(label = "producer", description = "Comma-separated list of allowed event sources", javaType = "String")
-    public static final String ALLOWED_EVENT_SOURCES = "CamelAlibabaEventBridgeAllowedEventSources";
-
-    @Metadata(label = "producer", description = "TTL in milliseconds for cached bus event sources", javaType = "Long")
-    public static final String EVENT_SOURCE_CACHE_TTL = "CamelAlibabaEventBridgeEventSourceCacheTtl";
-
     private AlibabaEventBridgeProperties() {
     }
 }

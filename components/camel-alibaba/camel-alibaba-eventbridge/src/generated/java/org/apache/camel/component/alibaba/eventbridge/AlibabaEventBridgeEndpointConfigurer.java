@@ -51,6 +51,8 @@ public class AlibabaEventBridgeEndpointConfigurer extends PropertyConfigurerSupp
         case "validateEventSource": target.setValidateEventSource(property(camelContext, boolean.class, value)); return true;
         case "validateeventspec":
         case "validateEventSpec": target.setValidateEventSpec(property(camelContext, boolean.class, value)); return true;
+        case "validateeventtype":
+        case "validateEventType": target.setValidateEventType(property(camelContext, boolean.class, value)); return true;
         default: return false;
         }
     }
@@ -91,6 +93,8 @@ public class AlibabaEventBridgeEndpointConfigurer extends PropertyConfigurerSupp
         case "validateEventSource": return boolean.class;
         case "validateeventspec":
         case "validateEventSpec": return boolean.class;
+        case "validateeventtype":
+        case "validateEventType": return boolean.class;
         default: return null;
         }
     }
@@ -127,6 +131,8 @@ public class AlibabaEventBridgeEndpointConfigurer extends PropertyConfigurerSupp
         case "validateEventSource": return target.isValidateEventSource();
         case "validateeventspec":
         case "validateEventSpec": return target.isValidateEventSpec();
+        case "validateeventtype":
+        case "validateEventType": return target.isValidateEventType();
         default: return null;
         }
     }

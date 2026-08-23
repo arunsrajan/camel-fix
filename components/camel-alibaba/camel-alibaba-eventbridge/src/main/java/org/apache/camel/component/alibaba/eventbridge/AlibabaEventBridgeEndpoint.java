@@ -80,12 +80,17 @@ public class AlibabaEventBridgeEndpoint extends DefaultEndpoint {
               displayName = "Validate Event Source", label = "producer", defaultValue = "false")
     private boolean validateEventSource;
 
+    @UriParam(description = "When true, verifies that the CloudEvent event type is valid for the event source on the"
+                            + " target event bus against Alibaba Cloud rule filter patterns before publishing.",
+              displayName = "Validate Event Type", label = "producer", defaultValue = "false")
+    private boolean validateEventType;
+
     @UriParam(description = "Validate CloudEvents 1.0 specification constraints on map fields",
               displayName = "Validate Event Spec", label = "producer", defaultValue = "true")
     private boolean validateEventSpec = true;
 
-    @UriParam(description = "Comma-separated list of allowed CloudEvent source URIs. When validateEventSource"
-                            + " is true and this list is non-empty, the event source must appear in this whitelist.",
+    @UriParam(description = "Allowed event sources and source-scoped event types per event bus. Supports multi-bus DSL"
+                            + " (bus[src -> type1,type2]), single-bus shorthand (src -> type1,type2), JSON string, or Map/List objects.",
               displayName = "Allowed Event Sources", label = "producer")
     private String allowedEventSources;
 
@@ -234,6 +239,14 @@ public class AlibabaEventBridgeEndpoint extends DefaultEndpoint {
 
     public void setValidateEventSource(boolean validateEventSource) {
         this.validateEventSource = validateEventSource;
+    }
+
+    public boolean isValidateEventType() {
+        return validateEventType;
+    }
+
+    public void setValidateEventType(boolean validateEventType) {
+        this.validateEventType = validateEventType;
     }
 
     public boolean isValidateEventSpec() {

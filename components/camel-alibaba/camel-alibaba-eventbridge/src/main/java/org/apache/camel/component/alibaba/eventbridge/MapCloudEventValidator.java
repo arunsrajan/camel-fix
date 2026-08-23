@@ -22,30 +22,31 @@ import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Date;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 
 import com.aliyun.eventbridge.EventBridgeClient;
 import com.aliyun.eventbridge.models.CloudEvent;
 import com.aliyun.eventbridge.util.EventBuilder;
 import com.google.gson.Gson;
 import org.apache.camel.component.alibaba.eventbridge.constants.AlibabaEventBridgeConstants;
+import org.apache.camel.component.alibaba.eventbridge.models.AllowedEventBus;
+import org.apache.camel.component.alibaba.eventbridge.models.AllowedEventSource;
 import org.apache.camel.component.alibaba.eventbridge.models.ClientConfigurations;
 import org.apache.camel.util.ObjectHelper;
 
 /**
- * Validates and constructs Alibaba Cloud {@link CloudEvent} instances from a user-supplied {@link Map} body.
+ * Validates and constructs Alibaba Cloud {@link CloudEvent} instances from user-supplied payloads (Map, String, or
+ * CloudEvent).
  * <p>
- * Two independent validation modes are supported:
+ * Supports multi-bus, source-scoped event validation with a two-phase validated cache workflow:
  * <ul>
- * <li><b>CloudEvents 1.0 spec validation</b> ({@code validateEventSpec=true}, the default): enforces that
- * {@code specversion}, {@code id}, {@code time}, and {@code dataschema} conform to the CloudEvents 1.0
- * specification.</li>
- * <li><b>Event bus existence validation</b> ({@code validateEventSource=true}): confirms that the target event bus
- * exists in Alibaba Cloud EventBridge via {@link EventBridgeClient#listEventBuses}. Additionally, if
- * {@code allowedEventSources} is configured, the CloudEvent {@code source} URI is checked against that static
- * comma-separated whitelist.</li>
+ * <li><b>Cloud Validation with Cache</b> ({@code validateEventSource=true} / {@code validateEventType=true}): verifies
+ * bus existence, source registration, and source-scoped event type matching against Alibaba Cloud rules, and caches the
+ * verified metadata in {@link EventSourceCache}.</li>
+ * <li><b>Whitelist Validation</b> ({@code allowedEventBuses}): verifies that the event bus, source, and event type
+ * strictly conform to the configured whitelist.</li>
+ * <li><b>CloudEvents 1.0 spec validation</b> ({@code validateEventSpec=true}): enforces RFC 3339 / ISO-8601 timestamps,
+ * non-blank IDs, and 1.0 spec compliance.</li>
  * </ul>
  */
 final class MapCloudEventValidator {
@@ -97,10 +98,8 @@ final class MapCloudEventValidator {
             validateSpecConstraints(map);
         }
 
-        // 5. Validate Event Source against Alibaba Cloud / Static Whitelist
-        if (configuration.validateEventSource()) {
-            validateEventSource(source, eventBusName, configuration, client);
-        }
+        // 5. Validate Event Bus, Source, and Type against Cloud Cache & Whitelist
+        validateBusSourceAndType(eventBusName, source, type, configuration, client);
 
         // 6. Build CloudEvent
         EventBuilder builder = EventBuilder.builder()
@@ -149,6 +148,121 @@ final class MapCloudEventValidator {
         return event;
     }
 
+    public void validateCloudEvent(
+            CloudEvent cloudEvent, ClientConfigurations configuration, EventBridgeClient client) {
+        if (cloudEvent == null) {
+            throw new IllegalArgumentException("CloudEvent cannot be null");
+        }
+
+        String eventBusName = extractEventBusName(cloudEvent);
+        if (ObjectHelper.isEmpty(eventBusName)) {
+            eventBusName = configuration.eventBusName();
+        }
+        if (ObjectHelper.isEmpty(eventBusName)) {
+            throw new IllegalArgumentException("Event bus name is required");
+        }
+
+        String source = cloudEvent.getSource() != null ? cloudEvent.getSource() : configuration.eventSource();
+        if (ObjectHelper.isEmpty(source)) {
+            throw new IllegalArgumentException("Event 'source' cannot be empty");
+        }
+
+        String type = ObjectHelper.isNotEmpty(cloudEvent.getType())
+                ? cloudEvent.getType() : configuration.eventType();
+        if (ObjectHelper.isEmpty(type)) {
+            throw new IllegalArgumentException("Event 'type' cannot be empty");
+        }
+
+        validateBusSourceAndType(eventBusName, source, type, configuration, client);
+    }
+
+    private static String extractEventBusName(CloudEvent cloudEvent) {
+        if (cloudEvent != null && cloudEvent.getExtensions() != null) {
+            Object bus = cloudEvent.getExtensions().get("aliyuneventbusname");
+            if (bus == null) {
+                bus = cloudEvent.getExtensions().get("aliyunEventBus");
+            }
+            if (bus == null) {
+                bus = cloudEvent.getExtensions().get("eventBusName");
+            }
+            if (bus != null) {
+                return bus.toString();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Validates event bus, source, and event type against both Alibaba Cloud EventBridge (via {@link EventSourceCache})
+     * and the configured {@link AllowedEventBus} whitelists.
+     */
+    public void validateBusSourceAndType(
+            String eventBusName, String source, String type,
+            ClientConfigurations configuration, EventBridgeClient client) {
+
+        AllowedEventBus allowedBus = findAllowedBus(eventBusName, configuration.allowedEventBuses());
+
+        // 1. Two-phase Validated Cache Workflow: Query Alibaba Cloud and update EventSourceCache
+        if (eventSourceCache != null && (configuration.validateEventSource() || configuration.validateEventType())) {
+            eventSourceCache.validateAndUpdateCache(
+                    eventBusName, allowedBus,
+                    configuration.validateEventSource(),
+                    configuration.validateEventType(),
+                    client);
+
+            if (!eventSourceCache.isKnownEventBus(eventBusName, client)) {
+                throw new IllegalArgumentException(
+                        String.format("Event bus '%s' does not exist in Alibaba Cloud EventBridge", eventBusName));
+            }
+
+            if (configuration.validateEventSource() && !eventSourceCache.isKnownEventSource(eventBusName, source, client)) {
+                throw new IllegalArgumentException(
+                        String.format("Event source '%s' is not registered on event bus '%s' in Alibaba Cloud EventBridge",
+                                source, eventBusName));
+            }
+
+            if (configuration.validateEventType() && !eventSourceCache.isKnownEventType(eventBusName, source, type, client)) {
+                throw new IllegalArgumentException(
+                        String.format(
+                                "Event type '%s' is not valid for event source '%s' on event bus '%s' in Alibaba Cloud EventBridge",
+                                type, source, eventBusName));
+            }
+        }
+
+        // 2. Static Whitelist Validation
+        if (configuration.allowedEventBuses() != null && !configuration.allowedEventBuses().isEmpty()) {
+            if (allowedBus == null) {
+                throw new IllegalArgumentException(
+                        String.format("Event bus '%s' is not in the allowed event buses list: %s",
+                                eventBusName, configuration.allowedEventBuses().keySet()));
+            }
+
+            if (!allowedBus.allowsSource(source)) {
+                throw new IllegalArgumentException(
+                        String.format("Event source '%s' is not in the allowed sources list for bus '%s'. Allowed: %s",
+                                source, eventBusName, allowedBus.allowedSources().keySet()));
+            }
+
+            if (!allowedBus.allowsSourceAndType(source, type)) {
+                AllowedEventSource sourceDef = allowedBus.allowedSources().get(source);
+                throw new IllegalArgumentException(
+                        String.format("Event type '%s' is not allowed for event source '%s' on bus '%s'. Allowed types: %s",
+                                type, source, eventBusName, sourceDef != null ? sourceDef.allowedEventTypes() : "[]"));
+            }
+        }
+    }
+
+    private AllowedEventBus findAllowedBus(String eventBusName, Map<String, AllowedEventBus> allowedBuses) {
+        if (allowedBuses == null || allowedBuses.isEmpty()) {
+            return null;
+        }
+        if (eventBusName != null && allowedBuses.containsKey(eventBusName)) {
+            return allowedBuses.get(eventBusName);
+        }
+        // Check wildcard bus
+        return allowedBuses.get("*");
+    }
+
     private Object getMapValue(Map<?, ?> map, String primaryKey, String secondaryKey) {
         if (map == null) {
             return null;
@@ -175,40 +289,6 @@ final class MapCloudEventValidator {
         if (idObj != null && idObj.toString().trim().isEmpty()) {
             throw new IllegalArgumentException("Event 'id' cannot be blank when provided");
         }
-    }
-
-    private void validateEventSource(
-            String source, String eventBusName, ClientConfigurations configuration, EventBridgeClient client) {
-        // 1. Confirm the target event bus exists via the Alibaba Cloud SDK.
-        //    EventBridgeClient.listEventBuses(ListEventBusesRequest) is the only discovery API
-        //    available in this SDK version; there is no listEventSources method.
-        if (eventSourceCache != null && !eventSourceCache.isKnownEventBus(eventBusName, client)) {
-            throw new IllegalArgumentException(
-                    String.format("Event bus '%s' does not exist in Alibaba Cloud EventBridge", eventBusName));
-        }
-
-        // 2. If a static allowedEventSources whitelist is configured, validate the CloudEvent
-        //    source URI against it.
-        Set<String> allowedSources = parseAllowedSources(configuration.allowedEventSources());
-        if (!allowedSources.isEmpty() && !allowedSources.contains(source)) {
-            throw new IllegalArgumentException(
-                    String.format("Event source '%s' is not in the allowed sources list for bus '%s'. Allowed: %s",
-                            source, eventBusName, allowedSources));
-        }
-    }
-
-    private Set<String> parseAllowedSources(String allowedSourcesString) {
-        if (ObjectHelper.isEmpty(allowedSourcesString)) {
-            return new HashSet<>();
-        }
-        Set<String> sources = new HashSet<>();
-        for (String part : allowedSourcesString.split(",")) {
-            String trimmed = part.trim();
-            if (!trimmed.isEmpty()) {
-                sources.add(trimmed);
-            }
-        }
-        return sources;
     }
 
     private String resolveString(Object value, String fallback) {

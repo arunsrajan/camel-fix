@@ -16,6 +16,12 @@
  */
 package org.apache.camel.component.alibaba.eventbridge.models;
 
+import java.util.Collections;
+import java.util.Map;
+
+/**
+ * Java 16 record holding resolved client configurations for Alibaba Cloud EventBridge.
+ */
 public record ClientConfigurations(
         String operation,
         String eventBusName,
@@ -23,12 +29,21 @@ public record ClientConfigurations(
         String eventType,
         String eventSubject,
         boolean validateEventSource,
+        boolean validateEventType,
         boolean validateEventSpec,
-        String allowedEventSources,
+        Map<String, AllowedEventBus> allowedEventBuses,
         long eventSourceCacheTtl) {
 
+    public ClientConfigurations {
+        if (allowedEventBuses == null) {
+            allowedEventBuses = Collections.emptyMap();
+        } else {
+            allowedEventBuses = Collections.unmodifiableMap(allowedEventBuses);
+        }
+    }
+
     public ClientConfigurations() {
-        this(null, null, null, null, null, false, true, null, 300000L);
+        this(null, null, null, null, null, false, false, true, Collections.emptyMap(), 300000L);
     }
 
     public ClientConfigurations(
@@ -37,7 +52,8 @@ public record ClientConfigurations(
                                 String eventSource,
                                 String eventType,
                                 String eventSubject) {
-        this(operation, eventBusName, eventSource, eventType, eventSubject, false, true, null, 300000L);
+        this(operation, eventBusName, eventSource, eventType, eventSubject, false, false, true, Collections.emptyMap(),
+             300000L);
     }
 
     public ClientConfigurations(
@@ -48,7 +64,21 @@ public record ClientConfigurations(
                                 String eventSubject,
                                 boolean validateEventSource,
                                 boolean validateEventSpec) {
-        this(operation, eventBusName, eventSource, eventType, eventSubject, validateEventSource, validateEventSpec, null,
-             300000L);
+        this(operation, eventBusName, eventSource, eventType, eventSubject, validateEventSource, false, validateEventSpec,
+             Collections.emptyMap(), 300000L);
+    }
+
+    public ClientConfigurations(
+                                String operation,
+                                String eventBusName,
+                                String eventSource,
+                                String eventType,
+                                String eventSubject,
+                                boolean validateEventSource,
+                                boolean validateEventType,
+                                boolean validateEventSpec,
+                                Map<String, AllowedEventBus> allowedEventBuses) {
+        this(operation, eventBusName, eventSource, eventType, eventSubject, validateEventSource, validateEventType,
+             validateEventSpec, allowedEventBuses, 300000L);
     }
 }

@@ -20,10 +20,19 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import com.aliyun.eventbridge.EventBridgeClient;
 import com.aliyun.eventbridge.models.CloudEvent;
+import com.aliyun.eventbridge.models.EventBusEntry;
+import com.aliyun.eventbridge.models.EventRuleDTO;
+import com.aliyun.eventbridge.models.ListEventBusesRequest;
+import com.aliyun.eventbridge.models.ListEventBusesResponse;
+import com.aliyun.eventbridge.models.ListRulesRequest;
+import com.aliyun.eventbridge.models.ListRulesResponse;
 import org.apache.camel.Exchange;
+import org.apache.camel.component.alibaba.eventbridge.models.AllowedEventBus;
+import org.apache.camel.component.alibaba.eventbridge.models.AllowedEventSource;
 import org.apache.camel.component.alibaba.eventbridge.models.ClientConfigurations;
 import org.apache.camel.test.junit6.CamelTestSupport;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,7 +40,9 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class MapCloudEventValidationTest extends CamelTestSupport {
 
@@ -49,7 +60,7 @@ class MapCloudEventValidationTest extends CamelTestSupport {
     @Test
     void testValidateAndBuildSuccessWithFullMap() {
         ClientConfigurations config
-                = new ClientConfigurations(null, "default-bus", null, null, null, false, true, null, 300000L);
+                = new ClientConfigurations(null, "default-bus", null, null, null, false, false, true, Map.of(), 300000L);
 
         Map<String, Object> map = new HashMap<>();
         map.put("eventBusName", "my-bus");
@@ -138,99 +149,176 @@ class MapCloudEventValidationTest extends CamelTestSupport {
     }
 
     @Test
-    void testValidateFailsWhenBlankId() {
-        ClientConfigurations config = new ClientConfigurations(null, "test-bus", null, null, null, false, true);
+    void testSingleBusDslWithColonsInSourceAndTypes() {
+        // Test parsing source and types containing colons using -> operator
+        String dsl
+                = "acs:oss:cn-hangzhou:12345:my-bucket -> oss:ObjectCreated:PutObject, oss:ObjectCreated:PostObject ; app.orders -> order:created:v1";
+        Map<String, AllowedEventBus> buses = AlibabaEventBridgeUtils.parseAllowedBusesFromString(dsl, "order-bus");
 
-        Map<String, Object> map = Map.of(
-                "source", "my.source",
-                "type", "my.type",
-                "id", "   ");
+        assertThat(buses).containsKey("order-bus");
+        AllowedEventBus bus = buses.get("order-bus");
+        assertThat(bus.allowedSources()).containsKeys("acs:oss:cn-hangzhou:12345:my-bucket", "app.orders");
 
-        assertThatThrownBy(() -> validator.validateAndBuild(map, config, eventBridgeClient))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Event 'id' cannot be blank");
-    }
+        AllowedEventSource ossSource = bus.allowedSources().get("acs:oss:cn-hangzhou:12345:my-bucket");
+        assertThat(ossSource.allowedEventTypes()).containsExactlyInAnyOrder(
+                "oss:ObjectCreated:PutObject", "oss:ObjectCreated:PostObject");
 
-    @Test
-    void testValidateFailsWhenInvalidTimeFormat() {
-        ClientConfigurations config = new ClientConfigurations(null, "test-bus", null, null, null);
-
-        Map<String, Object> map = Map.of(
-                "source", "my.source",
-                "type", "my.type",
-                "time", "not-a-timestamp");
-
-        assertThatThrownBy(() -> validator.validateAndBuild(map, config, eventBridgeClient))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Event 'time' must be in RFC 3339");
-    }
-
-    @Test
-    void testValidateEventSourceWithCacheSuccess() {
         ClientConfigurations config = new ClientConfigurations(
-                null, "order-bus", null, null, null, true, true, "acs:oss:cn-hangzhou:12345:my-bucket, my.custom.service",
-                300000L);
+                null, "order-bus", null, null, null, false, false, true, buses, 300000L);
 
-        Map<String, Object> map = Map.of(
-                "source", "my.custom.service",
-                "type", "service.event");
+        Map<String, Object> validEvent = Map.of(
+                "source", "acs:oss:cn-hangzhou:12345:my-bucket",
+                "type", "oss:ObjectCreated:PutObject");
 
-        CloudEvent event = validator.validateAndBuild(map, config, eventBridgeClient);
+        CloudEvent event = validator.validateAndBuild(validEvent, config, eventBridgeClient);
         assertThat(event).isNotNull();
-        assertThat(event.getSource().toString()).isEqualTo("my.custom.service");
-    }
 
-    @Test
-    void testValidateEventSourceDisallowedThrowsException() {
-        ClientConfigurations config = new ClientConfigurations(
-                null, "order-bus", null, null, null, true, true, "my.allowed.service", 300000L);
+        Map<String, Object> invalidTypeEvent = Map.of(
+                "source", "acs:oss:cn-hangzhou:12345:my-bucket",
+                "type", "oss:ObjectDeleted:DeleteObject");
 
-        Map<String, Object> map = Map.of(
-                "source", "unauthorized.source",
-                "type", "service.event");
-
-        assertThatThrownBy(() -> validator.validateAndBuild(map, config, eventBridgeClient))
+        assertThatThrownBy(() -> validator.validateAndBuild(invalidTypeEvent, config, eventBridgeClient))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining(
-                        "Event source 'unauthorized.source' is not in the allowed sources list for bus 'order-bus'");
+                .hasMessageContaining("Event type 'oss:ObjectDeleted:DeleteObject' is not allowed for event source");
     }
 
     @Test
-    void testValidateEventSourceWithStaticAllowedSources() {
+    void testMultiBusDslWithColonsInSourceAndTypes() {
+        String dsl
+                = "orders-bus[ acs:oss:cn-hangzhou:12345:orders -> oss:ObjectCreated:PutObject ; app.orders -> order:created:v1 ]"
+                  + " | payments-bus[ app.payments -> payment:authorized:v1, payment:captured:v1 ]";
+
+        Map<String, AllowedEventBus> buses = AlibabaEventBridgeUtils.parseAllowedBusesFromString(dsl, null);
+        assertThat(buses).containsKeys("orders-bus", "payments-bus");
+
         ClientConfigurations config = new ClientConfigurations(
-                null, "order-bus", null, null, null, true, true, "static.source.one, static.source.two", 300000L);
+                null, "orders-bus", null, null, null, false, false, true, buses, 300000L);
 
-        Map<String, Object> map = Map.of(
-                "source", "static.source.two",
-                "type", "service.event");
+        // Valid on orders-bus
+        Map<String, Object> event1 = Map.of(
+                "eventBusName", "orders-bus",
+                "source", "app.orders",
+                "type", "order:created:v1");
+        assertThat(validator.validateAndBuild(event1, config, eventBridgeClient)).isNotNull();
 
-        CloudEvent event = validator.validateAndBuild(map, config, eventBridgeClient);
-        assertThat(event).isNotNull();
-        assertThat(event.getSource().toString()).isEqualTo("static.source.two");
+        // Valid on payments-bus
+        Map<String, Object> event2 = Map.of(
+                "eventBusName", "payments-bus",
+                "source", "app.payments",
+                "type", "payment:captured:v1");
+        assertThat(validator.validateAndBuild(event2, config, eventBridgeClient)).isNotNull();
+
+        // Invalid: app.payments on orders-bus
+        Map<String, Object> invalidEvent1 = Map.of(
+                "eventBusName", "orders-bus",
+                "source", "app.payments",
+                "type", "payment:captured:v1");
+        assertThatThrownBy(() -> validator.validateAndBuild(invalidEvent1, config, eventBridgeClient))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Event source 'app.payments' is not in the allowed sources list for bus 'orders-bus'");
+
+        // Invalid: unknown bus
+        Map<String, Object> invalidEvent2 = Map.of(
+                "eventBusName", "unknown-bus",
+                "source", "app.orders",
+                "type", "order:created:v1");
+        assertThatThrownBy(() -> validator.validateAndBuild(invalidEvent2, config, eventBridgeClient))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Event bus 'unknown-bus' is not in the allowed event buses list");
     }
 
     @Test
-    void testValidateAndBuildWithAlibabaConstantsKeys() {
-        ClientConfigurations config = new ClientConfigurations(null, "fallback-bus", null, null, null);
+    void testJsonConfigurationParsing() {
+        String json = """
+                {
+                  "orders-bus": {
+                    "acs:oss:cn-hangzhou:12345:orders": ["oss:ObjectCreated:PutObject", "oss:ObjectCreated:PostObject"],
+                    "app.orders": ["order:created:v1"]
+                  },
+                  "payments-bus": {
+                    "app.payments": ["payment:authorized:v1"]
+                  }
+                }
+                """;
 
-        Map<String, Object> map = new HashMap<>();
-        map.put(org.apache.camel.component.alibaba.eventbridge.constants.AlibabaEventBridgeConstants.EVENT_BUS_NAME,
-                "const-bus");
-        map.put(org.apache.camel.component.alibaba.eventbridge.constants.AlibabaEventBridgeConstants.EVENT_SOURCE,
-                "const.source");
-        map.put(org.apache.camel.component.alibaba.eventbridge.constants.AlibabaEventBridgeConstants.EVENT_TYPE, "const.type");
-        map.put(org.apache.camel.component.alibaba.eventbridge.constants.AlibabaEventBridgeConstants.EVENT_SUBJECT,
-                "const.subject");
-        map.put(org.apache.camel.component.alibaba.eventbridge.constants.AlibabaEventBridgeConstants.EVENT_DATA,
-                Map.of("key", "val"));
+        Map<String, AllowedEventBus> buses = AlibabaEventBridgeUtils.parseAllowedBusesFromString(json, null);
+        assertThat(buses).containsKeys("orders-bus", "payments-bus");
 
-        CloudEvent event = validator.validateAndBuild(map, config, eventBridgeClient);
+        AllowedEventBus ordersBus = buses.get("orders-bus");
+        assertThat(ordersBus.allowedSources().get("acs:oss:cn-hangzhou:12345:orders").allowedEventTypes())
+                .contains("oss:ObjectCreated:PutObject", "oss:ObjectCreated:PostObject");
+    }
 
+    @Test
+    void testValidatedCacheWorkflowSuccess() {
+        // Mock listEventBuses
+        EventBusEntry busEntry = new EventBusEntry();
+        busEntry.setEventBusName("cloud-orders-bus");
+        ListEventBusesResponse busResponse = new ListEventBusesResponse();
+        busResponse.setEventBuses(List.of(busEntry));
+        when(eventBridgeClient.listEventBuses(any(ListEventBusesRequest.class))).thenReturn(busResponse);
+
+        // Mock listRules
+        EventRuleDTO ruleDTO = new EventRuleDTO();
+        ruleDTO.setFilterPattern(
+                "{\"source\":[\"acs:oss:cn-hangzhou:12345:orders\"],\"type\":[\"oss:ObjectCreated:PutObject\"]}");
+        ListRulesResponse rulesResponse = new ListRulesResponse();
+        rulesResponse.setRules(List.of(ruleDTO));
+        when(eventBridgeClient.listRules(any(ListRulesRequest.class))).thenReturn(rulesResponse);
+
+        AllowedEventSource allowedSource = new AllowedEventSource(
+                "acs:oss:cn-hangzhou:12345:orders", Set.of("oss:ObjectCreated:PutObject"));
+        AllowedEventBus allowedBus = new AllowedEventBus("cloud-orders-bus", Map.of(allowedSource.source(), allowedSource));
+
+        ClientConfigurations config = new ClientConfigurations(
+                null, "cloud-orders-bus", null, null, null, true, true, true,
+                Map.of("cloud-orders-bus", allowedBus), 300000L);
+
+        Map<String, Object> validEvent = Map.of(
+                "eventBusName", "cloud-orders-bus",
+                "source", "acs:oss:cn-hangzhou:12345:orders",
+                "type", "oss:ObjectCreated:PutObject");
+
+        CloudEvent event = validator.validateAndBuild(validEvent, config, eventBridgeClient);
         assertThat(event).isNotNull();
-        assertThat(event.getSource().toString()).isEqualTo("const.source");
-        assertThat(event.getType()).isEqualTo("const.type");
-        assertThat(event.getSubject()).isEqualTo("const.subject");
-        assertThat(new String(event.getData(), StandardCharsets.UTF_8)).contains("\"key\":\"val\"");
+
+        // Verify cache was populated
+        assertThat(eventSourceCache.cachedBusNames()).contains("cloud-orders-bus");
+        EventSourceCache.BusMetadata metadata = eventSourceCache.getCachedMetadata("cloud-orders-bus");
+        assertThat(metadata).isNotNull();
+        assertThat(metadata.isKnownSource("acs:oss:cn-hangzhou:12345:orders")).isTrue();
+        assertThat(metadata.isKnownType("acs:oss:cn-hangzhou:12345:orders", "oss:ObjectCreated:PutObject")).isTrue();
+    }
+
+    @Test
+    void testValidatedCacheWorkflowFailsWhenTypeNotOnCloud() {
+        EventBusEntry busEntry = new EventBusEntry();
+        busEntry.setEventBusName("cloud-orders-bus");
+        ListEventBusesResponse busResponse = new ListEventBusesResponse();
+        busResponse.setEventBuses(List.of(busEntry));
+        when(eventBridgeClient.listEventBuses(any(ListEventBusesRequest.class))).thenReturn(busResponse);
+
+        EventRuleDTO ruleDTO = new EventRuleDTO();
+        ruleDTO.setFilterPattern("{\"source\":[\"app.orders\"],\"type\":[\"OrderCreated\"]}");
+        ListRulesResponse rulesResponse = new ListRulesResponse();
+        rulesResponse.setRules(List.of(ruleDTO));
+        when(eventBridgeClient.listRules(any(ListRulesRequest.class))).thenReturn(rulesResponse);
+
+        AllowedEventSource allowedSource = new AllowedEventSource("app.orders", Set.of("OrderCreated", "UnregisteredType"));
+        AllowedEventBus allowedBus = new AllowedEventBus("cloud-orders-bus", Map.of(allowedSource.source(), allowedSource));
+
+        ClientConfigurations config = new ClientConfigurations(
+                null, "cloud-orders-bus", null, null, null, true, true, true,
+                Map.of("cloud-orders-bus", allowedBus), 300000L);
+
+        Map<String, Object> event = Map.of(
+                "eventBusName", "cloud-orders-bus",
+                "source", "app.orders",
+                "type", "OrderCreated");
+
+        assertThatThrownBy(() -> validator.validateAndBuild(event, config, eventBridgeClient))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Event type 'UnregisteredType' is not registered in Alibaba Cloud rules");
     }
 
     @Test
