@@ -62,85 +62,73 @@ public final class AlibabaEventBridgeUtils {
     }
 
     public static ClientConfigurations createClientConfigurations(AlibabaEventBridgeEndpoint endpoint, Exchange exchange) {
-        ClientConfigurations configuration = new ClientConfigurations();
-        configuration.setOperation(
-                OpenApiClientSupport.resolveString(exchange, AlibabaEventBridgeProperties.OPERATION, endpoint.getOperation()));
-        configuration.setEventBusName(
+        return new ClientConfigurations(
+                OpenApiClientSupport.resolveString(exchange, AlibabaEventBridgeProperties.OPERATION, endpoint.getOperation()),
                 OpenApiClientSupport.resolveString(exchange, AlibabaEventBridgeProperties.EVENT_BUS_NAME,
-                        endpoint.getEventBusName()));
-        configuration.setEventSource(
+                        endpoint.getEventBusName()),
                 OpenApiClientSupport.resolveString(exchange, AlibabaEventBridgeProperties.EVENT_SOURCE,
-                        endpoint.getEventSource()));
-        configuration.setEventType(
-                OpenApiClientSupport.resolveString(exchange, AlibabaEventBridgeProperties.EVENT_TYPE, endpoint.getEventType()));
-        configuration.setEventSubject(
+                        endpoint.getEventSource()),
+                OpenApiClientSupport.resolveString(exchange, AlibabaEventBridgeProperties.EVENT_TYPE, endpoint.getEventType()),
                 OpenApiClientSupport.resolveString(exchange, AlibabaEventBridgeProperties.EVENT_SUBJECT,
-                        endpoint.getEventSubject()));
-        return configuration;
+                        endpoint.getEventSubject()),
+                resolveBoolean(exchange, AlibabaEventBridgeProperties.VALIDATE_EVENT_SOURCE,
+                        endpoint.isValidateEventSource()),
+                resolveBoolean(exchange, AlibabaEventBridgeProperties.VALIDATE_EVENT_SPEC,
+                        endpoint.isValidateEventSpec()),
+                OpenApiClientSupport.resolveString(exchange, AlibabaEventBridgeProperties.ALLOWED_EVENT_SOURCES,
+                        endpoint.getAllowedEventSources()),
+                resolveLong(exchange, AlibabaEventBridgeProperties.EVENT_SOURCE_CACHE_TTL,
+                        endpoint.getEventSourceCacheTtl()));
     }
 
     public static List<CloudEvent> resolveCloudEvents(Exchange exchange, ClientConfigurations configuration) {
+        return resolveCloudEvents(exchange, configuration, null, null);
+    }
+
+    public static List<CloudEvent> resolveCloudEvents(
+            Exchange exchange, ClientConfigurations configuration,
+            EventSourceCache eventSourceCache, EventBridgeClient client) {
         Object body = exchange.getMessage().getBody();
         List<CloudEvent> events = new ArrayList<>();
+        MapCloudEventValidator mapValidator = new MapCloudEventValidator(eventSourceCache);
 
         if (body instanceof List<?> listBody) {
             for (Object item : listBody) {
-                events.add(toCloudEvent(item, configuration));
+                events.add(toCloudEvent(item, configuration, mapValidator, client));
             }
             return events;
         }
 
-        events.add(toCloudEvent(body, configuration));
+        events.add(toCloudEvent(body, configuration, mapValidator, client));
         return events;
     }
 
-    private static CloudEvent toCloudEvent(Object body, ClientConfigurations configuration) {
+    private static CloudEvent toCloudEvent(
+            Object body, ClientConfigurations configuration,
+            MapCloudEventValidator mapValidator, EventBridgeClient client) {
         if (body instanceof CloudEvent cloudEvent) {
             return cloudEvent;
         }
 
         if (body instanceof Map<?, ?> mapBody) {
-            String eventBusName
-                    = stringValue(mapBody.get(AlibabaEventBridgeConstants.EVENT_BUS_NAME), configuration.getEventBusName());
-            String source = stringValue(mapBody.get(AlibabaEventBridgeConstants.EVENT_SOURCE), configuration.getEventSource());
-            String type = stringValue(mapBody.get(AlibabaEventBridgeConstants.EVENT_TYPE), configuration.getEventType());
-            String subject
-                    = stringValue(mapBody.get(AlibabaEventBridgeConstants.EVENT_SUBJECT), configuration.getEventSubject());
-            String data = jsonDataValue(mapBody.get(AlibabaEventBridgeConstants.EVENT_DATA));
-
-            if (ObjectHelper.isEmpty(source) || ObjectHelper.isEmpty(type) || ObjectHelper.isEmpty(eventBusName)) {
-                throw new IllegalArgumentException("Event source, type and event bus name are required");
-            }
-
-            EventBuilder builder = EventBuilder.builder()
-                    .withSource(URI.create(source))
-                    .withType(type)
-                    .withAliyunEventBus(eventBusName);
-
-            if (ObjectHelper.isNotEmpty(subject)) {
-                builder.withSubject(subject);
-            }
-            if (data != null) {
-                builder.withJsonStringData(data);
-            }
-            return builder.build();
+            return mapValidator.validateAndBuild(mapBody, configuration, client);
         }
 
         if (body instanceof String stringBody) {
-            if (ObjectHelper.isEmpty(configuration.getEventSource())
-                    || ObjectHelper.isEmpty(configuration.getEventType())
-                    || ObjectHelper.isEmpty(configuration.getEventBusName())) {
+            if (ObjectHelper.isEmpty(configuration.eventSource())
+                    || ObjectHelper.isEmpty(configuration.eventType())
+                    || ObjectHelper.isEmpty(configuration.eventBusName())) {
                 throw new IllegalArgumentException("Event source, type and event bus name are required when body is a string");
             }
 
             EventBuilder builder = EventBuilder.builder()
-                    .withSource(URI.create(configuration.getEventSource()))
-                    .withType(configuration.getEventType())
-                    .withAliyunEventBus(configuration.getEventBusName())
+                    .withSource(URI.create(configuration.eventSource()))
+                    .withType(configuration.eventType())
+                    .withAliyunEventBus(configuration.eventBusName())
                     .withJsonStringData(stringBody);
 
-            if (ObjectHelper.isNotEmpty(configuration.getEventSubject())) {
-                builder.withSubject(configuration.getEventSubject());
+            if (ObjectHelper.isNotEmpty(configuration.eventSubject())) {
+                builder.withSubject(configuration.eventSubject());
             }
             return builder.build();
         }
@@ -148,31 +136,26 @@ public final class AlibabaEventBridgeUtils {
         throw new IllegalArgumentException("Exchange body must be a CloudEvent, Map or JSON string");
     }
 
-    private static String stringValue(Object value, String fallback) {
+    public static Boolean resolveBoolean(Exchange exchange, String name, Boolean endpointValue) {
+        Boolean value = exchange.getIn().getHeader(name, Boolean.class);
         if (value == null) {
-            return fallback;
+            value = exchange.getProperty(name, Boolean.class);
         }
-        if (value instanceof String stringValue) {
-            return stringValue;
+        if (value == null) {
+            value = endpointValue;
         }
-        return value.toString();
+        return value != null ? value : false;
     }
 
-    private static String jsonDataValue(Object value) {
+    public static Long resolveLong(Exchange exchange, String name, Long endpointValue) {
+        Long value = exchange.getIn().getHeader(name, Long.class);
         if (value == null) {
-            return null;
+            value = exchange.getProperty(name, Long.class);
         }
-        if (value instanceof String stringValue) {
-            return stringValue;
+        if (value == null) {
+            value = endpointValue;
         }
-        if (value instanceof byte[] bytes) {
-            return new String(bytes, StandardCharsets.UTF_8);
-        }
-        try {
-            return GSON.toJson(value);
-        } catch (Exception e) {
-            throw new IllegalArgumentException("Unable to serialize event data as JSON", e);
-        }
+        return value;
     }
 
     public static Map<String, Object> toPutEventsMap(PutEventsResponse response) {

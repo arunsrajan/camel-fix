@@ -16,51 +16,39 @@
  */
 package org.apache.camel.component.alibaba.eventbridge.models;
 
-public class ClientConfigurations {
+public record ClientConfigurations(
+        String operation,
+        String eventBusName,
+        String eventSource,
+        String eventType,
+        String eventSubject,
+        boolean validateEventSource,
+        boolean validateEventSpec,
+        String allowedEventSources,
+        long eventSourceCacheTtl) {
 
-    private String operation;
-    private String eventBusName;
-    private String eventSource;
-    private String eventType;
-    private String eventSubject;
-
-    public String getOperation() {
-        return operation;
+    public ClientConfigurations() {
+        this(null, null, null, null, null, false, true, null, 300000L);
     }
 
-    public void setOperation(String operation) {
-        this.operation = operation;
+    public ClientConfigurations(
+                                String operation,
+                                String eventBusName,
+                                String eventSource,
+                                String eventType,
+                                String eventSubject) {
+        this(operation, eventBusName, eventSource, eventType, eventSubject, false, true, null, 300000L);
     }
 
-    public String getEventBusName() {
-        return eventBusName;
-    }
-
-    public void setEventBusName(String eventBusName) {
-        this.eventBusName = eventBusName;
-    }
-
-    public String getEventSource() {
-        return eventSource;
-    }
-
-    public void setEventSource(String eventSource) {
-        this.eventSource = eventSource;
-    }
-
-    public String getEventType() {
-        return eventType;
-    }
-
-    public void setEventType(String eventType) {
-        this.eventType = eventType;
-    }
-
-    public String getEventSubject() {
-        return eventSubject;
-    }
-
-    public void setEventSubject(String eventSubject) {
-        this.eventSubject = eventSubject;
+    public ClientConfigurations(
+                                String operation,
+                                String eventBusName,
+                                String eventSource,
+                                String eventType,
+                                String eventSubject,
+                                boolean validateEventSource,
+                                boolean validateEventSpec) {
+        this(operation, eventBusName, eventSource, eventType, eventSubject, validateEventSource, validateEventSpec, null,
+             300000L);
     }
 }
