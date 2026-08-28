@@ -18,15 +18,21 @@ package org.apache.camel.component.alibaba.eventbridge;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import com.aliyun.eventbridge.EventBridgeClient;
 import com.aliyun.eventbridge.models.CloudEvent;
 import com.aliyun.eventbridge.models.PutEventsResponse;
+import com.aliyun.eventbridge.models.PutEventsResponseEntry;
 import org.apache.camel.BindToRegistry;
 import org.apache.camel.Exchange;
 import org.apache.camel.builder.RouteBuilder;
+import org.apache.camel.component.alibaba.eventbridge.constants.AlibabaEventBridgeConstants;
 import org.apache.camel.component.alibaba.eventbridge.constants.AlibabaEventBridgeHeaders;
+import org.apache.camel.component.alibaba.eventbridge.models.AllowedEventBus;
+import org.apache.camel.component.alibaba.eventbridge.models.AllowedEventSource;
 import org.apache.camel.component.mock.MockEndpoint;
 import org.apache.camel.test.junit6.CamelTestSupport;
 import org.junit.jupiter.api.Test;
@@ -60,6 +66,16 @@ class PutEventsTest extends CamelTestSupport {
                             + "&secretKey=" + testConfiguration.getProperty("secretKey")
                             + "&eventBridgeClient=#eventBridgeClient")
                         .to("mock:result");
+
+                from("direct:putValidatedEndpoint")
+                        .to("alibaba-eventbridge:putEvents"
+                            + "?eventBusName=" + testConfiguration.getProperty("eventBusName")
+                            + "&allowedEventSources=RAW(acs:oss:cn-hangzhou:12345:bucket -> oss:ObjectCreated:PutObject; app.orders -> order:created:v1)"
+                            + "&region=" + testConfiguration.getProperty("region")
+                            + "&accessKey=" + testConfiguration.getProperty("accessKey")
+                            + "&secretKey=" + testConfiguration.getProperty("secretKey")
+                            + "&eventBridgeClient=#eventBridgeClient")
+                        .to("mock:resultValidated");
             }
         };
     }
@@ -80,9 +96,10 @@ class PutEventsTest extends CamelTestSupport {
         mock.assertIsSatisfied();
 
         Exchange exchange = mock.getExchanges().get(0);
-        assertThat(exchange.getMessage().getBody(Map.class))
-                .containsEntry("requestId", "req-eb-1")
-                .containsEntry("failedEntryCount", 0);
+        Map<?, ?> body = exchange.getMessage().getBody(Map.class);
+        assertThat(body).isNotNull();
+        assertThat(body.get(AlibabaEventBridgeConstants.EVENT_RESPONSE_REQUEST_IDENTIFIER)).isEqualTo("req-eb-1");
+        assertThat(body.get(AlibabaEventBridgeConstants.EVENT_RESPONSE_FAILED_ENTRY_COUNT)).isEqualTo(0);
         assertThat(exchange.getMessage().getHeader(AlibabaEventBridgeHeaders.REQUEST_ID)).isEqualTo("req-eb-1");
 
         verify(eventBridgeClient).putEvents(anyList());
@@ -100,10 +117,10 @@ class PutEventsTest extends CamelTestSupport {
         mock.expectedMinimumMessageCount(1);
 
         Map<String, Object> event = new HashMap<>();
-        event.put("eventBusName", testConfiguration.getProperty("eventBusName"));
-        event.put("source", testConfiguration.getProperty("eventSource"));
-        event.put("type", testConfiguration.getProperty("eventType"));
-        event.put("data", Map.of("key", "value"));
+        event.put(AlibabaEventBridgeConstants.EVENT_BUS_NAME, testConfiguration.getProperty("eventBusName"));
+        event.put(AlibabaEventBridgeConstants.EVENT_SOURCE, testConfiguration.getProperty("eventSource"));
+        event.put(AlibabaEventBridgeConstants.EVENT_TYPE, testConfiguration.getProperty("eventType"));
+        event.put(AlibabaEventBridgeConstants.EVENT_DATA, Map.of("key", "value"));
 
         template.sendBody("direct:put", event);
 
@@ -117,5 +134,134 @@ class PutEventsTest extends CamelTestSupport {
             String data = new String(cloudEvent.getData(), StandardCharsets.UTF_8);
             return data.contains("\"key\":\"value\"");
         }));
+    }
+
+    @Test
+    void testPutEventsWithListOfMapsAndSubjectAndEntryList() throws Exception {
+        PutEventsResponse response = new PutEventsResponse();
+        response.setRequestId("req-eb-3");
+        response.setResourceOwnerAccountId("123456789");
+        response.setFailedEntryCount(0);
+
+        PutEventsResponseEntry entry1 = new PutEventsResponseEntry();
+        entry1.setEventId("event-id-1");
+        entry1.setErrorCode("200");
+        entry1.setErrorMessage("Success");
+
+        PutEventsResponseEntry entry2 = new PutEventsResponseEntry();
+        entry2.setEventId("event-id-2");
+        entry2.setErrorCode("200");
+        entry2.setErrorMessage("Success");
+
+        response.setEntryList(List.of(entry1, entry2));
+
+        when(eventBridgeClient.putEvents(anyList())).thenReturn(response);
+
+        MockEndpoint mock = getMockEndpoint("mock:result");
+        mock.expectedMinimumMessageCount(1);
+
+        Map<String, Object> event1 = new HashMap<>();
+        event1.put(AlibabaEventBridgeConstants.EVENT_BUS_NAME, "custom-bus");
+        event1.put(AlibabaEventBridgeConstants.EVENT_SOURCE, "camel.source.one");
+        event1.put(AlibabaEventBridgeConstants.EVENT_TYPE, "OrderCreated");
+        event1.put(AlibabaEventBridgeConstants.EVENT_SUBJECT, "order/1001");
+        event1.put(AlibabaEventBridgeConstants.EVENT_DATA, Map.of("orderId", "1001"));
+
+        Map<String, Object> event2 = new HashMap<>();
+        event2.put(AlibabaEventBridgeConstants.EVENT_BUS_NAME, "custom-bus");
+        event2.put(AlibabaEventBridgeConstants.EVENT_SOURCE, "camel.source.two");
+        event2.put(AlibabaEventBridgeConstants.EVENT_TYPE, "OrderUpdated");
+        event2.put(AlibabaEventBridgeConstants.EVENT_SUBJECT, "order/1002");
+        event2.put(AlibabaEventBridgeConstants.EVENT_DATA, Map.of("orderId", "1002"));
+
+        template.sendBody("direct:put", List.of(event1, event2));
+
+        mock.assertIsSatisfied();
+
+        Exchange exchange = mock.getExchanges().get(0);
+        Map<?, ?> body = exchange.getMessage().getBody(Map.class);
+        assertThat(body).isNotNull();
+        assertThat(body.get(AlibabaEventBridgeConstants.EVENT_RESPONSE_REQUEST_IDENTIFIER)).isEqualTo("req-eb-3");
+        assertThat(body.get(AlibabaEventBridgeConstants.EVENT_RESPONSE_RESOURCE_OWNER_ACCOUNT_IDENTIFIER))
+                .isEqualTo("123456789");
+        assertThat(body.get(AlibabaEventBridgeConstants.EVENT_RESPONSE_FAILED_ENTRY_COUNT)).isEqualTo(0);
+        assertThat(body.containsKey(AlibabaEventBridgeConstants.EVENT_RESPONSE_ENTRY_LIST)).isTrue();
+
+        List<?> entryList = (List<?>) body.get(AlibabaEventBridgeConstants.EVENT_RESPONSE_ENTRY_LIST);
+        assertThat(entryList).hasSize(2);
+
+        Map<?, ?> entryMap1 = (Map<?, ?>) entryList.get(0);
+        assertThat(entryMap1.get(AlibabaEventBridgeConstants.EVENT_RESPONSE_ID)).isEqualTo("event-id-1");
+        assertThat(entryMap1.get(AlibabaEventBridgeConstants.EVENT_RESPONSE_ERROR_CODE)).isEqualTo("200");
+        assertThat(entryMap1.get(AlibabaEventBridgeConstants.EVENT_RESPONSE_ERROR_MESSAGE)).isEqualTo("Success");
+
+        Map<?, ?> entryMap2 = (Map<?, ?>) entryList.get(1);
+        assertThat(entryMap2.get(AlibabaEventBridgeConstants.EVENT_RESPONSE_ID)).isEqualTo("event-id-2");
+        assertThat(entryMap2.get(AlibabaEventBridgeConstants.EVENT_RESPONSE_ERROR_CODE)).isEqualTo("200");
+        assertThat(entryMap2.get(AlibabaEventBridgeConstants.EVENT_RESPONSE_ERROR_MESSAGE)).isEqualTo("Success");
+
+        assertThat(exchange.getMessage().getHeader(AlibabaEventBridgeHeaders.REQUEST_ID)).isEqualTo("req-eb-3");
+
+        verify(eventBridgeClient).putEvents(argThat(events -> {
+            if (events.size() != 2) {
+                return false;
+            }
+            CloudEvent ce1 = events.get(0);
+            CloudEvent ce2 = events.get(1);
+            return "order/1001".equals(ce1.getSubject())
+                    && "order/1002".equals(ce2.getSubject())
+                    && "camel.source.one".equals(ce1.getSource().toString())
+                    && "camel.source.two".equals(ce2.getSource().toString());
+        }));
+    }
+
+    @Test
+    void testPutEventsWithEndpointValidatedDsl() throws Exception {
+        PutEventsResponse response = new PutEventsResponse();
+        response.setRequestId("req-eb-validated");
+        response.setFailedEntryCount(0);
+
+        when(eventBridgeClient.putEvents(anyList())).thenReturn(response);
+
+        MockEndpoint mock = getMockEndpoint("mock:resultValidated");
+        mock.expectedMinimumMessageCount(1);
+
+        Map<String, Object> event = new HashMap<>();
+        event.put(AlibabaEventBridgeConstants.EVENT_BUS_NAME, testConfiguration.getProperty("eventBusName"));
+        event.put(AlibabaEventBridgeConstants.EVENT_SOURCE, "acs:oss:cn-hangzhou:12345:bucket");
+        event.put(AlibabaEventBridgeConstants.EVENT_TYPE, "oss:ObjectCreated:PutObject");
+        event.put(AlibabaEventBridgeConstants.EVENT_DATA, Map.of("key", "val"));
+
+        template.sendBody("direct:putValidatedEndpoint", event);
+
+        mock.assertIsSatisfied();
+    }
+
+    @Test
+    void testPutEventsWithHeaderAndPropertyOverride() throws Exception {
+        PutEventsResponse response = new PutEventsResponse();
+        response.setRequestId("req-eb-override");
+        response.setFailedEntryCount(0);
+
+        when(eventBridgeClient.putEvents(anyList())).thenReturn(response);
+
+        MockEndpoint mock = getMockEndpoint("mock:result");
+        mock.expectedMinimumMessageCount(1);
+
+        AllowedEventSource sourceDef = new AllowedEventSource("dynamic.source", Set.of("dynamic:event:v1"));
+        AllowedEventBus busDef = new AllowedEventBus("dynamic-bus", Map.of("dynamic.source", sourceDef));
+
+        Map<String, Object> event = new HashMap<>();
+        event.put(AlibabaEventBridgeConstants.EVENT_BUS_NAME, "dynamic-bus");
+        event.put(AlibabaEventBridgeConstants.EVENT_SOURCE, "dynamic.source");
+        event.put(AlibabaEventBridgeConstants.EVENT_TYPE, "dynamic:event:v1");
+        event.put(AlibabaEventBridgeConstants.EVENT_DATA, Map.of("id", 101));
+
+        Map<String, Object> headers = Map.of(
+                AlibabaEventBridgeHeaders.ALLOWED_EVENT_SOURCES, Map.of("dynamic-bus", busDef));
+
+        template.sendBodyAndHeaders("direct:put", event, headers);
+
+        mock.assertIsSatisfied();
     }
 }
