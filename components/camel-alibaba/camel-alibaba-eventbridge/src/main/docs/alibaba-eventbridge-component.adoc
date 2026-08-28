@@ -159,20 +159,21 @@ The `allowedEventSources` option (and the `CamelAlibabaEventBridgeAllowedEventSo
 a|Configures allowed sources and types for the default event bus (or wildcard `*`):
 [source,text]
 ----
-source1 -> type1, type2 ; source2 -> type3
+source1 -> type1, type2; source2 -> type3
 ----
 * Uses `->` or `=` as the mapping operator between source and comma-separated event types.
 * Multiple sources are separated with semicolons (`;`).
-* If event types are omitted (e.g. `source1 ; source2 -> type3`), any event type is allowed for `source1`.
+* If event types are omitted (e.g. `source1; source2 -> type3`), any event type is allowed for `source1`.
 
 |*Multi-Bus DSL*
 a|Scopes allowed event sources and event types per specific event bus:
 [source,text]
 ----
-bus1[ source1 -> type1, type2 ; source2 -> type3 ] | bus2[ source3 -> type4 ]
+bus1[source1 -> type1, type2; source2 -> type3] | bus2[source3 -> type4]
 ----
 * Each bus block is designated by `busName[...]`.
 * Multiple bus blocks are separated by pipe (`|`).
+* Multiple sources within a bus block are separated with semicolons (`;`).
 * The producer dynamically matches each outgoing event's bus against its corresponding bus block.
 
 |*JSON String Configuration*
@@ -195,13 +196,13 @@ When your route publishes to a single event bus (specified via `eventBusName` or
 *Shorthand DSL syntax:*
 [source,text]
 ----
-acs:oss:cn-hangzhou:12345:my-bucket -> oss:ObjectCreated:PutObject, oss:ObjectCreated:PostObject ; app.orders -> order:created:v1
+acs:oss:cn-hangzhou:12345:my-bucket -> oss:ObjectCreated:PutObject, oss:ObjectCreated:PostObject; app.orders -> order:created:v1
 ----
 
 In the endpoint URI (using `RAW(...)` to preserve special characters):
 [source,text]
 ----
-alibaba-eventbridge:putEvents?eventBusName=my-bus&allowedEventSources=RAW(acs:oss:cn-hangzhou:12345:my-bucket -> oss:ObjectCreated:PutObject, oss:ObjectCreated:PostObject ; app.orders -> order:created:v1)&region=cn-hangzhou&accessKey=RAW(ak)&secretKey=RAW(sk)
+alibaba-eventbridge:putEvents?eventBusName=my-bus&allowedEventSources=RAW(acs:oss:cn-hangzhou:12345:my-bucket -> oss:ObjectCreated:PutObject, oss:ObjectCreated:PostObject; app.orders -> order:created:v1)&region=cn-hangzhou&accessKey=RAW(ak)&secretKey=RAW(sk)
 ----
 
 ==== Multi-Bus Configuration
@@ -211,13 +212,22 @@ When your route publishes events or batches spanning multiple distinct event bus
 *Multi-Bus DSL syntax:*
 [source,text]
 ----
-orders-bus[ acs:oss:cn-hangzhou:12345:orders -> oss:ObjectCreated:PutObject ; app.orders -> order:created:v1 ] | payments-bus[ app.payments -> payment:authorized:v1, payment:captured:v1 ]
+orders-bus[acs:oss:cn-hangzhou:12345:orders -> oss:ObjectCreated:PutObject; app.orders -> order:created:v1] | payments-bus[app.payments -> payment:authorized:v1, payment:captured:v1]
 ----
 
-In the endpoint URI:
+*Multi-Bus DSL Grammar and Components:*
+
+* *Bus Scopes*: Each bus definition is enclosed in square brackets: `busName[...]`.
+* *Bus Separator*: Pipe (`|`) separates multiple bus scope definitions.
+* *Source Separator*: Semicolon (`;`) separates multiple sources within a bus scope.
+* *Event Type Mapping*: Arrow (`->`) or equals (`=`) maps a source to its allowed comma-separated event types.
+* *Wildcard Fallback*: Use `*[...]` to match any event bus not explicitly named.
+* *Omitted Types*: If event types are omitted for a source (e.g. `orders-bus[app.orders]`), any event type is permitted for that source.
+
+*In the endpoint URI:*
 [source,text]
 ----
-alibaba-eventbridge:putEvents?allowedEventSources=RAW(orders-bus[ acs:oss:cn-hangzhou:12345:orders -> oss:ObjectCreated:PutObject ] | payments-bus[ app.payments -> payment:captured:v1 ])&region=cn-hangzhou&accessKey=RAW(ak)&secretKey=RAW(sk)
+alibaba-eventbridge:putEvents?allowedEventSources=RAW(orders-bus[acs:oss:cn-hangzhou:12345:orders -> oss:ObjectCreated:PutObject] | payments-bus[app.payments -> payment:captured:v1])&region=cn-hangzhou&accessKey=RAW(ak)&secretKey=RAW(sk)
 ----
 
 If a message targeted for `orders-bus` attempts to use an event source configured only under `payments-bus`, validation fails with an `IllegalArgumentException`.
@@ -350,7 +360,7 @@ from("direct:start")
         Map.of("eventBusName", "payments-bus", "source", "app.payments", "type", "payment:captured:v1", "data", Map.of("amount", 100))
     )))
     .to("alibaba-eventbridge:putEvents"
-        + "?allowedEventSources=RAW(orders-bus[ acs:oss:cn-hangzhou:12345:orders -> oss:ObjectCreated:PutObject ] | payments-bus[ app.payments -> payment:captured:v1 ])"
+        + "?allowedEventSources=RAW(orders-bus[acs:oss:cn-hangzhou:12345:orders -> oss:ObjectCreated:PutObject] | payments-bus[app.payments -> payment:captured:v1])"
         + "&validateEventSource=true&validateEventType=true"
         + "&region=cn-hangzhou&accessKey=RAW(accessKey)&secretKey=RAW(secretKey)");
 ----
