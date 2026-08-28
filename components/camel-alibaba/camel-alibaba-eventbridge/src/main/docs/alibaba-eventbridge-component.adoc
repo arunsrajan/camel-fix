@@ -169,10 +169,10 @@ source1 -> type1, type2; source2 -> type3
 a|Scopes allowed event sources and event types per specific event bus:
 [source,text]
 ----
-bus1[source1 -> type1, type2; source2 -> type3] | bus2[source3 -> type4]
+bus1[source1 -> type1, type2; source2 -> type3] \| bus2[source3 -> type4]
 ----
 * Each bus block is designated by `busName[...]`.
-* Multiple bus blocks are separated by pipe (`|`).
+* Multiple bus blocks are separated by pipe (`\|`).
 * Multiple sources within a bus block are separated with semicolons (`;`).
 * The producer dynamically matches each outgoing event's bus against its corresponding bus block.
 
